@@ -1,0 +1,59 @@
+rules_version = '2';
+// Règles de sécurité de la base SASP Training Division.
+// À coller dans Firebase > Firestore Database > Règles, puis « Publier ».
+// Rien à modifier dedans.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signed() { return request.auth != null; }
+    function secretCode() { return get(/databases/$(database)/documents/secret/code).data.code; }
+    // Instructeur = session ouverte avec le code d'accès actuel.
+    // Si le code change, toutes les anciennes sessions sont coupées.
+    function ins() {
+      return signed()
+        && exists(/databases/$(database)/documents/sessions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/sessions/$(request.auth.uid)).data.code == secretCode();
+    }
+
+    // Code d'accès commun : illisible par tous, modifiable par un instructeur connecté
+    match /secret/{d} {
+      allow read: if false;
+      allow write: if ins() && request.resource.data.code is string && request.resource.data.code.size() >= 6;
+    }
+
+    // Sessions : on ne peut en ouvrir une qu'avec le bon code
+    match /sessions/{uid} {
+      allow read:   if signed() && request.auth.uid == uid;
+      allow create, update: if signed() && request.auth.uid == uid
+                              && request.resource.data.code == secretCode();
+      allow delete: if signed() && request.auth.uid == uid;
+    }
+
+    // Nom et matricule des instructeurs (affichés sur les rapports et votes)
+    match /people/{uid} {
+      allow read:  if ins();
+      allow write: if ins() && request.auth.uid == uid;
+    }
+
+    // Contenu public : tout le monde lit, seuls les instructeurs modifient
+    match /trainings/{id} { allow read: if true; allow write: if ins(); }
+    match /docs/{id}      { allow read: if true; allow write: if ins(); }
+    match /quizzes/{id}   { allow read: if true; allow write: if ins(); }
+
+    // Images et fichiers envoyés par les instructeurs
+    match /assets/{id} {
+      allow read: if true;
+      allow create: if ins() && request.resource.data.by == request.auth.uid;
+      allow update, delete: if ins();
+    }
+
+    // Espace instructeur : cadets, rapports, votes, Police Academy
+    match /td/private/{col}/{id} { allow read, write: if ins(); }
+
+    // Résultats de questionnaires : chaque visiteur écrit les siens
+    match /subs/{uid} {
+      allow read:  if ins() || (signed() && request.auth.uid == uid);
+      allow write: if ins() || (signed() && request.auth.uid == uid);
+    }
+  }
+}
